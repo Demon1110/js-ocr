@@ -1,0 +1,882 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>图片文字识别 · 纯前端 OCR</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 10h5v2h-3v3H9v-5zm9 0h5v5h-2v-3h-3v-2zM9 19h2v3h3v2H9v-5zm12 0h2v5h-5v-2h3v-3z' fill='%23fff'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --line: #e5e7eb;
+    --text: #1f2328;
+    --muted: #6b7280;
+    --accent: #2563eb;
+    --accent-soft: #eef2ff;
+    --ok: #0f766e;
+    --warn: #b45309;
+    --err: #b91c1c;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 56px; }
+
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+  h1 { font-size: 22px; line-height: 1.3; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--ok);
+    background: #ecfdf5; border: 1px solid #d1fae5;
+    padding: 5px 10px; border-radius: 999px; white-space: nowrap;
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: 0 1px 2px rgba(16,24,40,.04);
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 16px; border-bottom: 1px solid var(--line); gap: 12px;
+  }
+  .card-title { font-size: 14px; font-weight: 600; margin: 0; }
+  .card-body { padding: 16px; }
+
+  .drop {
+    position: relative; border: 1.5px dashed #d1d5db; border-radius: 12px;
+    min-height: 280px; display: flex; align-items: center; justify-content: center;
+    text-align: center; padding: 24px; cursor: pointer; overflow: hidden;
+    background: #fafafa; transition: border-color .15s, background .15s;
+  }
+  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop .hint { color: var(--muted); font-size: 13px; }
+  .drop .hint strong { display: block; color: var(--text); font-size: 15px; margin-bottom: 6px; }
+  .drop .hint kbd {
+    font: inherit; font-size: 12px; background: #fff; border: 1px solid var(--line);
+    border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px;
+  }
+  .preview { position: relative; width: 100%; display: none; }
+  .preview.on { display: block; }
+  #canvas { display: block; width: 100%; height: auto; border-radius: 8px; }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #overlay polygon { fill: rgba(37,99,235,.10); stroke: #2563eb; stroke-width: 2; vector-effect: non-scaling-stroke; }
+
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+  .grow { flex: 1; }
+
+  button {
+    font: inherit; font-size: 13px; border-radius: 9px; border: 1px solid var(--line);
+    background: #fff; color: var(--text); padding: 8px 14px; cursor: pointer;
+    transition: background .12s, border-color .12s, opacity .12s;
+  }
+  button:hover { background: #f9fafb; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover { background: #1d4ed8; }
+  button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 6px 8px; }
+  button.ghost:hover { color: var(--text); background: #f3f4f6; }
+
+  .field { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  select {
+    font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 9px;
+    border: 1px solid var(--line); background: #fff; color: var(--text);
+  }
+
+  .status {
+    display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted);
+    min-height: 22px; margin-top: 12px;
+  }
+  .spinner {
+    width: 14px; height: 14px; border-radius: 50%;
+    border: 2px solid #dbeafe; border-top-color: var(--accent);
+    animation: spin .8s linear infinite; display: none;
+  }
+  .spinner.on { display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .stats { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .chip {
+    font-size: 12px; color: #374151; background: #f3f4f6;
+    border-radius: 8px; padding: 4px 9px; font-variant-numeric: tabular-nums;
+  }
+  .chip b { font-weight: 600; color: #111827; }
+
+  .lines { max-height: 340px; overflow: auto; border-top: 1px solid var(--line); }
+  .line {
+    display: flex; gap: 10px; padding: 8px 2px; border-bottom: 1px solid #f1f2f4;
+    font-size: 14px; align-items: baseline;
+  }
+  .line:last-child { border-bottom: 0; }
+  .line .idx { color: #9ca3af; font-size: 11px; width: 20px; flex: none; font-variant-numeric: tabular-nums; }
+  .line .txt { flex: 1; white-space: pre-wrap; word-break: break-word; }
+  .line .score { font-size: 11px; color: #9ca3af; flex: none; font-variant-numeric: tabular-nums; }
+  .line.low .score { color: var(--warn); }
+
+  textarea {
+    width: 100%; min-height: 300px; resize: vertical; font: 14px/1.7 ui-monospace, "SF Mono", Consolas, monospace;
+    color: var(--text); background: #fcfcfd; border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px; outline: none;
+  }
+  textarea:focus { border-color: #bfdbfe; box-shadow: 0 0 0 3px rgba(37,99,235,.08); }
+
+  .tabs { display: flex; gap: 4px; }
+  .tab {
+    font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    color: var(--muted); background: transparent; border: 0;
+  }
+  .tab.active { background: #f3f4f6; color: var(--text); font-weight: 600; }
+
+  .empty { color: #9ca3af; font-size: 13px; padding: 28px 4px; text-align: center; }
+
+  .notice {
+    display: none; margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+    font-size: 13px; line-height: 1.55;
+  }
+  .notice.show { display: block; }
+  .notice.err { background: #fef2f2; border: 1px solid #fecaca; color: var(--err); }
+  .notice.info { background: #fffbeb; border: 1px solid #fde68a; color: var(--warn); }
+
+  .foot { margin-top: 18px; font-size: 12px; color: #9ca3af; text-align: center; line-height: 1.8; }
+  .foot a { color: #9ca3af; }
+
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; }
+    header { flex-direction: column; align-items: flex-start; }
+    .wrap { padding: 20px 14px 40px; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "js-yaml": "https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/+esm",
+    "clipper-lib": "https://cdn.jsdelivr.net/npm/clipper-lib@6.4.2/+esm",
+    "@techstark/opencv-js": "https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/+esm",
+    "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.3/dist/ort.webgpu.min.mjs",
+    "@paddleocr/paddleocr-js": "https://cdn.jsdelivr.net/npm/@paddleocr/paddleocr-js@0.4.2/dist/index.mjs"
+  }
+}
+</script>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div>
+      <h1>图片文字识别</h1>
+      <p class="sub">纯前端 OCR · 图片只在本地浏览器处理，不上传服务器</p>
+    </div>
+    <span class="badge"><span class="dot"></span><span id="envBadge">本地处理 · 图片不出浏览器</span></span>
+  </header>
+
+  <div class="grid">
+
+    <!-- 左：图片 -->
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">图片</h2>
+        <button class="ghost" id="btnSample" type="button">载入示例图</button>
+      </div>
+      <div class="card-body">
+        <div class="drop" id="drop">
+          <div class="hint" id="dropHint">
+            <strong>拖入图片，或点击选择</strong>
+            支持 JPG / PNG / WebP / BMP，也可以直接 <kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴截图
+          </div>
+          <div class="preview" id="preview">
+            <canvas id="canvas"></canvas>
+            <svg id="overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <button class="primary" id="btnRun" type="button" disabled>开始识别</button>
+          <button id="btnClear" type="button" disabled>清空</button>
+          <span class="grow"></span>
+          <label class="field">
+            引擎
+            <select id="engine">
+              <option value="paddle">PP-OCRv6（中文优先）</option>
+              <option value="tesseract">Tesseract（多语种）</option>
+            </select>
+          </label>
+          <label class="field" id="qualityField">
+            档位
+            <select id="quality">
+              <option value="small">均衡（约 30 MB）</option>
+              <option value="tiny">轻量（约 6 MB）</option>
+            </select>
+          </label>
+          <label class="field" id="langField" hidden>
+            语言
+            <select id="lang">
+              <option value="chi_sim+eng">简体中文 + 英文</option>
+              <option value="chi_tra+eng">繁体中文 + 英文</option>
+              <option value="eng">英文</option>
+              <option value="jpn">日文</option>
+              <option value="kor">韩文</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="status">
+          <span class="spinner" id="spinner"></span>
+          <span id="status">等待图片</span>
+        </div>
+        <div class="notice" id="notice"></div>
+      </div>
+    </section>
+
+    <!-- 右：结果 -->
+    <section class="card">
+      <div class="card-head">
+        <h2 class="card-title">识别结果</h2>
+        <div class="tabs">
+          <button class="tab active" data-tab="text" type="button">文本</button>
+          <button class="tab" data-tab="lines" type="button">分行</button>
+          <button class="tab" data-tab="json" type="button">JSON</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="stats" id="stats"></div>
+
+        <div id="paneText">
+          <textarea id="text" placeholder="识别结果会出现在这里，可直接编辑修改。" spellcheck="false"></textarea>
+        </div>
+
+        <div id="paneLines" hidden>
+          <div class="lines" id="lines">
+            <div class="empty">暂无结果</div>
+          </div>
+        </div>
+
+        <div id="paneJson" hidden>
+          <textarea id="json" placeholder="{}" spellcheck="false" readonly></textarea>
+        </div>
+
+        <div class="toolbar">
+          <button id="btnCopy" type="button" disabled>复制文本</button>
+          <button id="btnTxt" type="button" disabled>导出 .txt</button>
+          <button id="btnJson" type="button" disabled>导出 .json</button>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <p class="foot">
+    引擎：PaddleOCR PP-OCRv6 / Tesseract.js · 模型与运行时按需下载并缓存<br />
+    首次使用需联网加载模型；加载完成后同一浏览器再次打开可离线识别
+  </p>
+</div>
+
+<script type="module">
+const CDN = {
+  ortWasm: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.3/dist/',
+};
+
+// ?backend=wasm / ?backend=webgpu 可强制指定推理后端，便于排查兼容性问题
+const FORCE_BACKEND = new URLSearchParams(location.search).get('backend');
+
+function backendCandidates() {
+  if (FORCE_BACKEND === 'wasm' || FORCE_BACKEND === 'webgpu') return [FORCE_BACKEND];
+  return navigator.gpu ? ['webgpu', 'wasm'] : ['wasm'];
+}
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  drop: $('drop'), dropHint: $('dropHint'), preview: $('preview'),
+  canvas: $('canvas'), overlay: $('overlay'),
+  run: $('btnRun'), clear: $('btnClear'), sample: $('btnSample'),
+  engine: $('engine'), quality: $('quality'), lang: $('lang'),
+  qualityField: $('qualityField'), langField: $('langField'),
+  spinner: $('spinner'), status: $('status'), notice: $('notice'),
+  stats: $('stats'), text: $('text'), json: $('json'), lines: $('lines'),
+  copy: $('btnCopy'), txt: $('btnTxt'), jsonBtn: $('btnJson'),
+  envBadge: $('envBadge'),
+};
+
+const state = {
+  source: null,        // File | Blob
+  bitmap: null,        // ImageBitmap
+  width: 0,
+  height: 0,
+  result: null,        // { lines, text, metrics, engine, backend }
+  paddle: null,
+  paddleQuality: null,
+  tesseract: null,
+};
+
+/* ---------- 环境探测 ---------- */
+
+(async function detectEnv() {
+  const ua = navigator.userAgent;
+  const isSecure = location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname);
+  let gpu = false;
+  try {
+    if (navigator.gpu) {
+      const adapter = await navigator.gpu.requestAdapter();
+      gpu = !!adapter;
+    }
+  } catch (_) { /* ignore */ }
+
+  const backend = gpu ? 'WebGPU' : 'WASM';
+  state.gpu = gpu;
+  state.gpuLabel = backend;
+
+  if (location.protocol === 'file:') {
+    showNotice('info', '当前是以 file:// 打开的，浏览器会限制模型加载与缓存。建议在该目录执行 <code>python -m http.server 8080</code>，然后访问 http://localhost:8080。');
+  } else if (!isSecure) {
+    showNotice('info', '当前页面不是安全上下文（HTTPS/localhost），WebGPU 与模型缓存可能不可用。');
+  }
+})();
+
+/* ---------- 提示 ---------- */
+
+function showNotice(kind, html) {
+  els.notice.className = `notice show ${kind}`;
+  els.notice.innerHTML = html;
+}
+function clearNotice() {
+  els.notice.className = 'notice';
+  els.notice.innerHTML = '';
+}
+function setStatus(text, busy) {
+  els.status.textContent = text;
+  els.spinner.classList.toggle('on', !!busy);
+}
+
+/* ---------- 载入图片 ---------- */
+
+const MAX_SIDE = 1600;
+
+async function loadImage(source) {
+  if (!source) return;
+  clearNotice();
+  resetResult();
+  try {
+    const bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' });
+    state.source = source;
+    state.bitmap = bitmap;
+    drawBitmap(bitmap);
+    els.run.disabled = false;
+    els.clear.disabled = false;
+    els.dropHint.style.display = 'none';
+    els.preview.classList.add('on');
+    setStatus('图片已就绪，点击“开始识别”');
+  } catch (err) {
+    showNotice('err', '无法读取这张图片：' + escapeHtml(err.message || String(err)));
+  }
+}
+
+function drawBitmap(bitmap) {
+  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const w = Math.round(bitmap.width * scale);
+  const h = Math.round(bitmap.height * scale);
+  state.width = w;
+  state.height = h;
+
+  const c = els.canvas;
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(bitmap, 0, 0, w, h);
+
+  els.overlay.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  els.overlay.setAttribute('preserveAspectRatio', 'none');
+  els.overlay.innerHTML = '';
+}
+
+els.drop.addEventListener('click', (e) => {
+  if (e.target.closest('button')) return;
+  if (els.preview.classList.contains('on')) return; // 已载入图片时点击不再触发选择
+  pickFile();
+});
+els.sample.addEventListener('click', (e) => { e.stopPropagation(); makeSample(); });
+els.sample.addEventListener('click', (e) => e.stopPropagation());
+
+function pickFile() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.onchange = () => input.files[0] && loadImage(input.files[0]);
+  input.click();
+}
+
+['dragenter', 'dragover'].forEach((t) => els.drop.addEventListener(t, (e) => {
+  e.preventDefault();
+  els.drop.classList.add('over');
+}));
+['dragleave', 'drop'].forEach((t) => els.drop.addEventListener(t, (e) => {
+  e.preventDefault();
+  els.drop.classList.remove('over');
+}));
+els.drop.addEventListener('drop', (e) => {
+  const file = e.dataTransfer?.files?.[0];
+  if (file) loadImage(file);
+});
+window.addEventListener('paste', (e) => {
+  const item = [...(e.clipboardData?.items || [])].find((i) => i.type.startsWith('image/'));
+  if (item) loadImage(item.getAsFile());
+});
+
+/* ---------- 示例图 ---------- */
+
+function makeSample() {
+  const c = document.createElement('canvas');
+  c.width = 1000;
+  c.height = 560;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = '#111827';
+  ctx.font = '600 34px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillText('纯前端 OCR 识别测试', 64, 96);
+  ctx.font = '22px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#374151';
+  ctx.fillText('模型在浏览器本地运行，图片不会上传到服务器。', 64, 158);
+  ctx.fillText('Invoice No: JS-OCR-2026-1206', 64, 212);
+  ctx.fillText('总计金额：￥1,280.50　日期：2026-12-06', 64, 266);
+  ctx.fillStyle = '#6b7280';
+  ctx.font = '18px ui-monospace, Consolas, monospace';
+  ctx.fillText('const ocr = await PaddleOCR.create({ lang: "ch" });', 64, 330);
+  ctx.fillText('识别这一行英文与数字：ABCdef 0123456789', 64, 372);
+  ctx.strokeStyle = '#e5e7eb';
+  ctx.beginPath();
+  ctx.moveTo(64, 420);
+  ctx.lineTo(936, 420);
+  ctx.stroke();
+  ctx.font = '16px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#9ca3af';
+  ctx.fillText('示例图片由 Canvas 生成，用于快速验证识别效果', 64, 462);
+  c.toBlob((blob) => loadImage(blob), 'image/png');
+}
+
+/* ---------- 识别 ---------- */
+
+els.run.addEventListener('click', runOcr);
+els.clear.addEventListener('click', () => {
+  resetAll();
+});
+
+function resetResult() {
+  state.result = null;
+  els.text.value = '';
+  els.json.value = '';
+  els.stats.innerHTML = '';
+  els.lines.innerHTML = '<div class="empty">暂无结果</div>';
+  els.overlay.innerHTML = '';
+  [els.copy, els.txt, els.jsonBtn].forEach((b) => (b.disabled = true));
+}
+
+function resetAll() {
+  resetResult();
+  state.source = null;
+  state.bitmap = null;
+  els.canvas.width = 0;
+  els.canvas.height = 0;
+  els.preview.classList.remove('on');
+  els.dropHint.style.display = '';
+  els.run.disabled = true;
+  els.clear.disabled = true;
+  setStatus('等待图片');
+  clearNotice();
+}
+
+async function runOcr() {
+  if (!state.bitmap) return;
+  els.run.disabled = true;
+  clearNotice();
+  const started = performance.now();
+
+  try {
+    if (els.engine.value === 'paddle') {
+      await runPaddle();
+    } else {
+      await runTesseract();
+    }
+    const total = ((performance.now() - started) / 1000).toFixed(2);
+    if (state.result) {
+      if (state.result.engine.startsWith('PP-OCR')) {
+        if (!state.result.metrics.totalMs) state.result.metrics.totalMs = Math.round(total * 1000);
+      } else {
+        state.result.metrics.totalMs = Math.round(total * 1000);
+      }
+    }
+    renderResult(state.result);
+    els.envBadge.textContent = `本地推理 · ${state.result.backend}`;
+    const hasDet = state.result.metrics.detMs != null;
+    if (hasDet) {
+      const infer = (state.result.metrics.totalMs / 1000).toFixed(2);
+      setStatus(`识别完成，推理 ${infer} 秒${Number(total) > Number(infer) + 2 ? '（首次含模型下载）' : ''}`);
+    } else {
+      setStatus(`识别完成，用时 ${total} 秒`);
+    }
+  } catch (err) {
+    console.error(err);
+    showNotice('err', '识别失败：' + escapeHtml(err?.message || String(err)) +
+      '<br />如果是首次使用，请确认网络可以访问 cdn.jsdelivr.net 与 bcebos.com；也可以切换到 Tesseract 引擎重试。');
+    setStatus('识别失败');
+  } finally {
+    els.run.disabled = false;
+  }
+}
+
+/**
+ * ORT 的 WebGPU EP 在设备注册期间不允许创建第二个会话。
+ * PaddleOCR.js 会用 Promise.all 同时创建检测、识别两个会话，于是必然撞车：
+ * "another WebGPU EP inference session is being created"。
+ * 这里给 InferenceSession.create 套一层队列，让 WebGPU 会话排队创建，其余后端不受影响。
+ */
+let gpuSerializeInstalled = false;
+async function serializeGpuSessions() {
+  if (gpuSerializeInstalled) return;
+  gpuSerializeInstalled = true;
+  try {
+    const ort = await import('onnxruntime-web');
+    const Session = ort.InferenceSession;
+    const original = Session.create.bind(Session);
+    let tail = Promise.resolve();
+
+    Session.create = (model, options, ...rest) => {
+      const eps = options?.executionProviders || [];
+      const needsGpu = eps.some((ep) => String(ep).toLowerCase().includes('webgpu'));
+      if (!needsGpu) return original(model, options, ...rest);
+
+      const task = tail.then(() => original(model, options, ...rest));
+      tail = task.then(() => undefined, () => undefined);
+      return task;
+    };
+  } catch (err) {
+    console.warn('[ocr] 无法安装 WebGPU 串行化补丁，将直接使用默认行为', err);
+  }
+}
+
+async function getPaddle(quality = els.quality.value, backends = backendCandidates()) {
+  if (state.paddle && state.paddleQuality === quality) return state.paddle;
+
+  setStatus(`首次加载 PP-OCRv6 ${quality === 'tiny' ? '轻量' : '均衡'}档模型（约 ${quality === 'tiny' ? 6 : 30} MB），网络较慢时可能需要 1–2 分钟…`, true);
+  if (backends.includes('webgpu')) await serializeGpuSessions();
+  const { PaddleOCR } = await import('@paddleocr/paddleocr-js');
+
+  const baseOptions = {
+    lang: 'ch',
+    textDetectionBatchSize: 2,
+    textRecognitionBatchSize: 8,
+  };
+
+  if (quality === 'tiny') {
+    baseOptions.textDetectionModelName = 'PP-OCRv6_tiny_det';
+    baseOptions.textRecognitionModelName = 'PP-OCRv6_tiny_rec';
+  } else {
+    baseOptions.ocrVersion = 'PP-OCRv6';
+  }
+
+  let lastErr = null;
+  for (const backend of backends) {
+    try {
+      const engine = await PaddleOCR.create({
+        ...baseOptions,
+        ortOptions: {
+          backend,
+          wasmPaths: CDN.ortWasm,
+          simd: true,
+          numThreads: window.crossOriginIsolated
+            ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
+            : 1,
+        },
+      });
+      state.paddle = engine;
+      state.paddleQuality = quality;
+      state.paddleBackend = backend;
+      return engine;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`[ocr] ${backend} 初始化失败，尝试下一个后端`, err);
+      if (backend === 'webgpu') setStatus('GPU 初始化失败，切换到 CPU 推理…', true);
+    }
+  }
+  throw lastErr || new Error('OCR 引擎初始化失败');
+}
+
+async function runPaddle() {
+  let engine;
+  try {
+    engine = await getPaddle();
+  } catch (err) {
+    // 无 GPU 且未开启跨源隔离时，small 档会话初始化可能触达 SDK 的 60s 上限，自动降到 tiny 档
+    console.warn('[ocr] 模型初始化失败，尝试降级到轻量档', err);
+    setStatus('模型初始化超时，自动切换到轻量档重试…', true);
+    engine = await getPaddle('tiny', ['wasm']);
+    els.quality.value = 'tiny';
+  }
+  setStatus('正在检测并识别文字…', true);
+
+  const [res] = await engine.predict(els.canvas, {
+    textDetLimitSideLen: 1280,
+    textDetLimitType: 'max',
+  });
+
+  const items = (res.items || []).map((it) => ({
+    text: (it.text || '').trim(),
+    score: typeof it.score === 'number' ? it.score : null,
+    poly: normalizePoly(it.poly),
+  })).filter((it) => it.text);
+
+  const lines = sortReadingOrder(items);
+
+  state.result = {
+    engine: 'PP-OCRv6 ' + (state.paddleQuality === 'tiny' ? 'tiny' : 'small'),
+    backend: state.paddleBackend === 'wasm' ? 'WASM (CPU)' : 'WebGPU',
+    lines,
+    metrics: {
+      detMs: res.metrics?.detMs ?? null,
+      recMs: res.metrics?.recMs ?? null,
+      totalMs: res.metrics?.totalMs ?? null,
+    },
+    size: { width: state.width, height: state.height },
+  };
+  state.result.text = composeText(lines);
+}
+
+async function runTesseract() {
+  const lang = els.lang.value;
+  const key = 'tesseract:' + lang;
+
+  if (!state.tesseract || state.tesseractKey !== key) {
+    setStatus('首次加载 Tesseract 语言包，请稍候…', true);
+    const { createWorker } = await import('https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/+esm');
+    const worker = await createWorker(lang, 1, {
+      logger: (m) => {
+        if (m.status === 'loading language traineddata' || m.status === 'initializing api') {
+          const p = m.progress ? Math.round(m.progress * 100) + '%' : '';
+          setStatus(`加载语言包：${m.status} ${p}`, true);
+        }
+      },
+    });
+    state.tesseract = worker;
+    state.tesseractKey = key;
+  }
+
+  setStatus('正在识别（Tesseract）…', true);
+  const { data } = await state.tesseract.recognize(els.canvas, {}, { blocks: true });
+
+  const rawLines = [];
+  for (const block of data.blocks || []) {
+    for (const para of block.paragraphs || []) {
+      for (const line of para.lines || []) {
+        const text = cleanCjkSpaces((line.text || '').trim());
+        if (!text) continue;
+        const score = typeof line.confidence === 'number' ? line.confidence / 100 : null;
+        if (score !== null && score < 0.3) continue; // 过滤明显噪声行
+        rawLines.push({
+          text,
+          score,
+          poly: bboxToPoly(line.bbox),
+        });
+      }
+    }
+  }
+
+  const lines = rawLines.length
+    ? rawLines
+    : (data.text || '').split('\n').map((t) => cleanCjkSpaces(t.trim())).filter(Boolean)
+        .map((t) => ({ text: t, score: null, poly: null }));
+
+  state.result = {
+    engine: 'Tesseract.js v7 (' + lang + ')',
+    backend: 'WASM',
+    lines,
+    metrics: { detMs: null, recMs: null, totalMs: null },
+    size: { width: state.width, height: state.height },
+  };
+  state.result.text = composeText(lines);
+}
+
+/* ---------- 结果处理 ---------- */
+
+/* Tesseract 会在汉字之间插空格，这里合并掉，同时保留中英文之间的正常间隔 */
+function cleanCjkSpaces(s) {
+  return s
+    .replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, '$1')
+    .replace(/([\u3400-\u9fff])\s+(?=[，。！？；：、）】》”’])/g, '$1')
+    .replace(/([，。！？；：、（【《“‘])\s+(?=[\u3400-\u9fff])/g, '$1')
+    .replace(/\s{2,}/g, ' ');
+}
+
+function normalizePoly(poly) {
+  if (!Array.isArray(poly) || !poly.length) return null;
+  if (Array.isArray(poly[0])) return poly.map(([x, y]) => ({ x, y }));
+  return poly.map((p) => ({ x: p.x, y: p.y }));
+}
+
+function bboxToPoly(bbox) {
+  if (!bbox) return null;
+  const { x0, y0, x1, y1 } = bbox;
+  return [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
+}
+
+function boxOf(poly) {
+  if (!poly) return null;
+  const xs = poly.map((p) => p.x);
+  const ys = poly.map((p) => p.y);
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+}
+
+/** 按行聚类，再从左到右排序，避免直接按 y 排导致同一行被拆散 */
+function sortReadingOrder(items) {
+  const withBox = items.map((it) => {
+    const box = boxOf(it.poly);
+    return { ...it, box, cy: box ? (box.y0 + box.y1) / 2 : 0, h: box ? box.y1 - box.y0 : 16 };
+  });
+
+  withBox.sort((a, b) => a.cy - b.cy);
+
+  const rows = [];
+  for (const it of withBox) {
+    const row = rows[rows.length - 1];
+    if (row && Math.abs(it.cy - row.cy) < Math.max(8, Math.min(row.h, it.h) * 0.6)) {
+      row.items.push(it);
+      row.cy = (row.cy * (row.items.length - 1) + it.cy) / row.items.length;
+      row.h = Math.max(row.h, it.h);
+    } else {
+      rows.push({ cy: it.cy, h: it.h, items: [it] });
+    }
+  }
+
+  return rows.flatMap((row) => row.items.sort((a, b) => (a.box?.x0 ?? 0) - (b.box?.x0 ?? 0)));
+}
+
+function composeText(lines) {
+  return lines.map((l) => l.text).join('\n');
+}
+
+function renderResult(result) {
+  if (!result) return;
+
+  const avg = result.lines.filter((l) => typeof l.score === 'number');
+  const avgScore = avg.length ? avg.reduce((s, l) => s + l.score, 0) / avg.length : null;
+  const total = result.metrics.totalMs ? (result.metrics.totalMs / 1000).toFixed(2) + ' s' : '—';
+
+  els.stats.innerHTML = [
+    `<span class="chip">引擎 <b>${escapeHtml(result.engine)}</b></span>`,
+    `<span class="chip">后端 <b>${escapeHtml(String(result.backend).toUpperCase())}</b></span>`,
+    `<span class="chip">耗时 <b>${total}</b></span>`,
+    `<span class="chip">行数 <b>${result.lines.length}</b></span>`,
+    avgScore !== null ? `<span class="chip">平均置信度 <b>${(avgScore * 100).toFixed(1)}%</b></span>` : '',
+  ].join('');
+
+  els.text.value = result.text;
+  els.json.value = JSON.stringify({
+    engine: result.engine,
+    backend: result.backend,
+    size: result.size,
+    metrics: result.metrics,
+    text: result.text,
+    lines: result.lines.map((l) => ({ text: l.text, score: l.score, box: l.box })),
+  }, null, 2);
+
+  els.lines.innerHTML = result.lines.length
+    ? result.lines.map((l, i) => {
+        const low = typeof l.score === 'number' && l.score < 0.75;
+        return `<div class="line${low ? ' low' : ''}">
+          <span class="idx">${i + 1}</span>
+          <span class="txt">${escapeHtml(l.text)}</span>
+          <span class="score">${typeof l.score === 'number' ? (l.score * 100).toFixed(0) + '%' : ''}</span>
+        </div>`;
+      }).join('')
+    : '<div class="empty">没有识别到文字</div>';
+
+  renderOverlay(result.lines);
+  [els.copy, els.txt, els.jsonBtn].forEach((b) => (b.disabled = false));
+}
+
+function renderOverlay(lines) {
+  const ns = 'http://www.w3.org/2000/svg';
+  els.overlay.innerHTML = '';
+  for (const line of lines) {
+    if (!line.poly) continue;
+    const poly = document.createElementNS(ns, 'polygon');
+    poly.setAttribute('points', line.poly.map((p) => `${p.x},${p.y}`).join(' '));
+    els.overlay.appendChild(poly);
+  }
+}
+
+/* ---------- 导出 ---------- */
+
+function download(name, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+
+els.copy.addEventListener('click', async () => {
+  const text = els.text.value;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    const old = els.copy.textContent;
+    els.copy.textContent = '已复制';
+    setTimeout(() => (els.copy.textContent = old), 1200);
+  } catch {
+    els.text.select();
+    document.execCommand('copy');
+  }
+});
+els.txt.addEventListener('click', () => download(`ocr-${stamp()}.txt`, els.text.value, 'text/plain;charset=utf-8'));
+els.jsonBtn.addEventListener('click', () => download(`ocr-${stamp()}.json`, els.json.value, 'application/json'));
+
+/* ---------- 选项卡 ---------- */
+
+document.querySelectorAll('.tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+    const name = tab.dataset.tab;
+    $('paneText').hidden = name !== 'text';
+    $('paneLines').hidden = name !== 'lines';
+    $('paneJson').hidden = name !== 'json';
+  });
+});
+
+els.engine.addEventListener('change', () => {
+  const tesseract = els.engine.value === 'tesseract';
+  els.qualityField.hidden = tesseract;
+  els.langField.hidden = !tesseract;
+});
+
+/* ---------- 工具 ---------- */
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+/* 调试钩子：便于自动化测试与集成 */
+window.__jsocr = {
+  load: loadImage,
+  run: runOcr,
+  get result() { return state.result; },
+  get status() { return els.status.textContent; },
+};
+</script>
+</body>
+</html>
