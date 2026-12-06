@@ -157,16 +157,37 @@
     .wrap { padding: 20px 14px 40px; }
   }
 </style>
-<script type="importmap">
-{
-  "imports": {
-    "js-yaml": "https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/+esm",
-    "clipper-lib": "https://cdn.jsdelivr.net/npm/clipper-lib@6.4.2/+esm",
-    "@techstark/opencv-js": "https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/+esm",
-    "onnxruntime-web": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.3/dist/ort.webgpu.min.mjs",
-    "@paddleocr/paddleocr-js": "https://cdn.jsdelivr.net/npm/@paddleocr/paddleocr-js@0.4.2/dist/index.mjs"
-  }
-}
+<script>
+/**
+ * 按后端选择 ORT 运行时：CPU 用 ort.wasm.min.mjs（wasm 约 12 MB），
+ * WebGPU 才需要 ort.webgpu.min.mjs（jsep wasm 约 24 MB）。
+ * 用一个 blob 包装模块把两者统一成 "onnxruntime-web" 这个裸模块名。
+ */
+(function () {
+  var CDN_ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.3/dist/';
+  var useGpu = new URLSearchParams(location.search).get('backend') === 'webgpu';
+  var ortUrl = CDN_ORT + (useGpu ? 'ort.webgpu.min.mjs' : 'ort.wasm.min.mjs');
+
+  var shim = 'const m = await import(' + JSON.stringify(ortUrl) + ');\n' +
+    'export default m;\n' +
+    'export const env = m.env;\n' +
+    'export const InferenceSession = m.InferenceSession;\n' +
+    'export const Tensor = m.Tensor;\n';
+  var shimUrl = URL.createObjectURL(new Blob([shim], { type: 'text/javascript' }));
+
+  var imports = {
+    'js-yaml': 'https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/+esm',
+    'clipper-lib': 'https://cdn.jsdelivr.net/npm/clipper-lib@6.4.2/+esm',
+    '@techstark/opencv-js': 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/+esm',
+    'onnxruntime-web': shimUrl,
+    '@paddleocr/paddleocr-js': 'https://cdn.jsdelivr.net/npm/@paddleocr/paddleocr-js@0.4.2/dist/index.mjs'
+  };
+
+  var el = document.createElement('script');
+  el.type = 'importmap';
+  el.textContent = JSON.stringify({ imports: imports });
+  document.head.appendChild(el);
+})();
 </script>
 </head>
 <body>
@@ -297,6 +318,8 @@ function backendCandidates() {
 }
 
 const $ = (id) => document.getElementById(id);
+const DEBUG = new URLSearchParams(location.search).has('debug');
+const mark = (label) => { if (DEBUG) console.log('[timing]', label, Math.round(performance.now())); };
 const els = {
   drop: $('drop'), dropHint: $('dropHint'), preview: $('preview'),
   canvas: $('canvas'), overlay: $('overlay'),
@@ -549,15 +572,15 @@ async function runOcr() {
 }
 
 /**
- * ORT 的 WebGPU EP 在设备注册期间不允许创建第二个会话。
- * PaddleOCR.js 会用 Promise.all 同时创建检测、识别两个会话，于是必然撞车：
- * "another WebGPU EP inference session is being created"。
- * 这里给 InferenceSession.create 套一层队列，让 WebGPU 会话排队创建，其余后端不受影响。
+ * PaddleOCR.js 用 Promise.all 同时创建检测、识别两个 ONNX 会话，带来两个问题：
+ * 1) WebGPU 的设备注册不允许并发，会报 "another WebGPU EP inference session is being created"；
+ * 2) WASM 下两个会话并发编译模型，互相抢 CPU，容易撞上 SDK 硬编码的 60s 建会话超时。
+ * 这里给 InferenceSession.create 套一层队列，让所有会话依次创建。
  */
-let gpuSerializeInstalled = false;
-async function serializeGpuSessions() {
-  if (gpuSerializeInstalled) return;
-  gpuSerializeInstalled = true;
+let sessionQueueInstalled = false;
+async function serializeSessions() {
+  if (sessionQueueInstalled) return;
+  sessionQueueInstalled = true;
   try {
     const ort = await import('onnxruntime-web');
     const Session = ort.InferenceSession;
@@ -565,25 +588,46 @@ async function serializeGpuSessions() {
     let tail = Promise.resolve();
 
     Session.create = (model, options, ...rest) => {
-      const eps = options?.executionProviders || [];
-      const needsGpu = eps.some((ep) => String(ep).toLowerCase().includes('webgpu'));
-      if (!needsGpu) return original(model, options, ...rest);
-
       const task = tail.then(() => original(model, options, ...rest));
       tail = task.then(() => undefined, () => undefined);
       return task;
     };
   } catch (err) {
-    console.warn('[ocr] 无法安装 WebGPU 串行化补丁，将直接使用默认行为', err);
+    console.warn('[ocr] 无法安装会话队列补丁，将直接使用默认行为', err);
   }
+}
+
+/**
+ * ORT 要等到第一次建会话时才去拉 ort-wasm-*.wasm（约 25 MB），而这一步发生在
+ * SDK 硬编码的 60s 建会话超时之内。网络稍慢就会直接判超时。
+ * 这里提前把运行时文件拉进 HTTP 缓存，让 60s 只覆盖编译时间。
+ */
+let ortWarmPromise = null;
+function warmOrtRuntime() {
+  if (!ortWarmPromise) {
+    const files = FORCE_BACKEND === 'webgpu'
+      ? ['ort-wasm-simd-threaded.jsep.wasm', 'ort-wasm-simd-threaded.jsep.mjs']
+      : ['ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.mjs'];
+    ortWarmPromise = Promise.all(files.map(async (name) => {
+      try {
+        const res = await fetch(CDN.ortWasm + name, { cache: 'force-cache' });
+        if (res.ok) await res.arrayBuffer();
+      } catch (_) { /* 失败就让 ORT 自己再试 */ }
+    }));
+  }
+  return ortWarmPromise;
 }
 
 async function getPaddle(quality = els.quality.value, backends = backendCandidates()) {
   if (state.paddle && state.paddleQuality === quality) return state.paddle;
 
   setStatus(`首次加载 PP-OCRv6 ${quality === 'tiny' ? '轻量' : '均衡'}档模型（约 ${quality === 'tiny' ? 6 : 30} MB），网络较慢时可能需要 1–2 分钟…`, true);
-  if (backends.includes('webgpu')) await serializeGpuSessions();
+  mark('start-init');
+  await serializeSessions();
+  await warmOrtRuntime();
+  mark('runtime-ready');
   const { PaddleOCR } = await import('@paddleocr/paddleocr-js');
+  mark('sdk-imported');
 
   const baseOptions = {
     lang: 'ch',
@@ -614,6 +658,7 @@ async function getPaddle(quality = els.quality.value, backends = backendCandidat
     state.paddle = engine;
     state.paddleQuality = quality;
     state.paddleBackend = backend;
+    mark('engine-ready');
     return engine;
   } catch (err) {
     console.warn(`[ocr] ${backend} 初始化失败`, err);
@@ -627,11 +672,13 @@ async function getPaddle(quality = els.quality.value, backends = backendCandidat
 async function runPaddle() {
   const engine = await getPaddle();
   setStatus('正在检测并识别文字…', true);
+  mark('predict-start');
 
   const [res] = await engine.predict(els.canvas, {
     textDetLimitSideLen: 1280,
     textDetLimitType: 'max',
   });
+  mark('predict-end');
 
   const items = (res.items || []).map((it) => ({
     text: (it.text || '').trim(),

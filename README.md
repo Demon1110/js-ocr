@@ -67,18 +67,25 @@ PaddleOCR.js：文本检测（DB）→ 方向分类 → 文本识别（CTC）
 - **坐标对齐**：检测框直接画在 `viewBox` 等于处理图尺寸的 SVG 上，缩放窗口时框不会错位
 - **阅读顺序**：不是简单按 y 排序，而是先按行高聚类，再在行内按 x 排序，避免同一行被拆散
 - **后端策略**：默认 CPU（WASM），稳定优先；GPU 需通过 `?backend=webgpu` 显式开启
+- **运行时按后端二选一**：CPU 只加载 `ort.wasm.min.mjs`（WASM 约 12 MB），GPU 才加载 `ort.webgpu.min.mjs`（含 jsep 运行时，约 24 MB）。import map 由内联脚本按 URL 参数动态生成，避免 CPU 用户白白下载 GPU 那 12 MB
+- **先预取运行时代码再建会话**：PaddleOCR.js 给建会话套了 60 s 硬超时，而 ORT 的 wasm 是「第一次建会话时才下载」的，慢网下光下载就吃掉大半预算，线上因此报 `Detection model timed out after 60s`。启动时先把 ORT 的 `.mjs` / `.wasm` 预取进 HTTP 缓存，再进 60 s 窗口，下载与建会话解耦
+- **建会话串行化**：PaddleOCR.js 用 `Promise.all` 同时创建检测 / 识别两个会话，两个大模型并发编译会互相抢 CPU，也会撞上 WebGPU 的并发限制。所有 `InferenceSession.create` 统一排队，逐个建
 - **不跨后端重试**：ORT 的 WASM 运行时在每个页面只能 `initWasm()` 一次，WebGPU 初始化失败后再建 WASM 会话会报 `multiple calls to 'initWasm()' detected`，并把两条路一起堵死。因此一个页面只选定一个后端，失败时提示刷新或改参数，而不是静默切换
-- **WebGPU 会话串行化**：ORT 的 WebGPU 后端在设备注册期间不允许并发建会话，而 PaddleOCR.js 用 `Promise.all` 同时创建检测/识别两个会话，必然报 `another WebGPU EP inference session is being created`。启动前给 `InferenceSession.create` 套一层队列，只对 WebGPU 请求排队，CPU 后端不受影响
 - **中文空格**：Tesseract 会在汉字之间插空格，输出前统一清理，保留中英文之间的正常间隔
 
 ## 实测数据
 
-本机（i7-13700KF，Edge 无头模式，WASM 单线程、无跨源隔离）识别 1000×560 示例图：
+本机（i7-13700KF，Edge 无头模式，WASM 单线程、无跨源隔离）识别 1000×560 示例图，冷启动分段（`?debug=1` 输出 `[timing]`）：
 
-| 场景 | 总耗时 | 检测 | 识别 | 结果 |
-| --- | --- | --- | --- | --- |
-| 首次（含 30 MB 模型下载） | 约 42 s | 0.43 s | 1.40 s | 7 行，平均置信度 98.9% |
-| 二次打开（模型已缓存） | 约 2.9 s | — | — | 同上 |
+| 阶段 | 耗时 | 说明 |
+| --- | --- | --- |
+| 预取 ORT 运行时 | 0 → 20 s | 12 MB wasm，受带宽限制 |
+| SDK 导入（含 OpenCV.js 10 MB） | 20 → 42 s | 首次需要拉 `@techstark/opencv-js` |
+| 下载模型 + 建会话 | 42 → 47 s | 检测 9.4 MB、识别 20.3 MB，已预取运行时后仅约 5 s |
+| 推理 | 47 → 49 s | 检测 + 识别约 1.8 s |
+| **合计** | **约 49 s** | 结果 7 行，全部正确，平均置信度 98.9% |
+
+二次打开（运行时与模型已进 HTTP 缓存）约 2–3 s，其中推理 1.8 s 左右。
 
 同一张图换 Tesseract.js（chi_sim+eng，首次含语言包下载）约 51 s，能识别全部 7 行，但会把「PaddleOCR」错成「PaddleocR」，金额与日期之间的空格也丢失。中文场景建议默认用 PP-OCRv6。
 
@@ -86,6 +93,7 @@ PaddleOCR.js：文本检测（DB）→ 方向分类 → 文本识别（CTC）
 
 ## 已知限制
 
+- **首次加载慢**：约 12 MB ORT 运行时 + 10 MB OpenCV.js + 30 MB 模型，4G / 弱网下 1 分钟起步；页面只显示进度文案，没有百分比
 - **手写体**：识别率低，不建议用于手写表单
 - **表格结构**：只能取到单元格文字，无法还原行列关系
 - **竖排 / 古籍**：小模型效果有限
