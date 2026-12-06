@@ -146,6 +146,7 @@
   .notice.show { display: block; }
   .notice.err { background: #fef2f2; border: 1px solid #fecaca; color: var(--err); }
   .notice.info { background: #fffbeb; border: 1px solid #fde68a; color: var(--warn); }
+  .notice a { color: inherit; font-weight: 600; text-decoration: underline; }
 
   .foot { margin-top: 18px; font-size: 12px; color: #9ca3af; text-align: center; line-height: 1.8; }
   .foot a { color: #9ca3af; }
@@ -285,12 +286,14 @@ const CDN = {
   ortWasm: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.24.3/dist/',
 };
 
-// ?backend=wasm / ?backend=webgpu 可强制指定推理后端，便于排查兼容性问题
+// ?backend=wasm / ?backend=webgpu 可指定推理后端。
+// 注意：ORT 的 wasm 运行时在同一个页面里只能初始化一次，WebGPU 失败后无法再降级到 WASM，
+// 所以默认走 CPU，GPU 作为实验能力由参数显式开启。
 const FORCE_BACKEND = new URLSearchParams(location.search).get('backend');
 
 function backendCandidates() {
-  if (FORCE_BACKEND === 'wasm' || FORCE_BACKEND === 'webgpu') return [FORCE_BACKEND];
-  return navigator.gpu ? ['webgpu', 'wasm'] : ['wasm'];
+  if (FORCE_BACKEND === 'webgpu') return ['webgpu'];
+  return ['wasm'];
 }
 
 const $ = (id) => document.getElementById(id);
@@ -526,8 +529,19 @@ async function runOcr() {
     }
   } catch (err) {
     console.error(err);
-    showNotice('err', '识别失败：' + escapeHtml(err?.message || String(err)) +
-      '<br />如果是首次使用，请确认网络可以访问 cdn.jsdelivr.net 与 bcebos.com；也可以切换到 Tesseract 引擎重试。');
+    const msg = err?.message || String(err);
+    const isBackend = /后端初始化失败|initWasm|no available backend/i.test(msg);
+    let html = '识别失败：' + escapeHtml(msg);
+
+    if (isBackend) {
+      html += '<br />当前页面已无法再切换推理后端（WebAssembly 运行时每个页面只能初始化一次）。';
+      html += FORCE_BACKEND === 'webgpu'
+        ? '<br /><a href="?backend=wasm">用 CPU 模式重新加载</a>'
+        : '<br />可以刷新页面后重试，或切换到 Tesseract 引擎。';
+    } else {
+      html += '<br />如果是首次使用，请确认网络可以访问 cdn.jsdelivr.net 与 bcebos.com；也可以切换到 Tesseract 引擎重试。';
+    }
+    showNotice('err', html);
     setStatus('识别失败');
   } finally {
     els.run.disabled = false;
@@ -584,44 +598,34 @@ async function getPaddle(quality = els.quality.value, backends = backendCandidat
     baseOptions.ocrVersion = 'PP-OCRv6';
   }
 
-  let lastErr = null;
-  for (const backend of backends) {
-    try {
-      const engine = await PaddleOCR.create({
-        ...baseOptions,
-        ortOptions: {
-          backend,
-          wasmPaths: CDN.ortWasm,
-          simd: true,
-          numThreads: window.crossOriginIsolated
-            ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
-            : 1,
-        },
-      });
-      state.paddle = engine;
-      state.paddleQuality = quality;
-      state.paddleBackend = backend;
-      return engine;
-    } catch (err) {
-      lastErr = err;
-      console.warn(`[ocr] ${backend} 初始化失败，尝试下一个后端`, err);
-      if (backend === 'webgpu') setStatus('GPU 初始化失败，切换到 CPU 推理…', true);
-    }
+  const backend = backends[0];
+  try {
+    const engine = await PaddleOCR.create({
+      ...baseOptions,
+      ortOptions: {
+        backend,
+        wasmPaths: CDN.ortWasm,
+        simd: true,
+        numThreads: window.crossOriginIsolated
+          ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
+          : 1,
+      },
+    });
+    state.paddle = engine;
+    state.paddleQuality = quality;
+    state.paddleBackend = backend;
+    return engine;
+  } catch (err) {
+    console.warn(`[ocr] ${backend} 初始化失败`, err);
+    throw new Error(
+      `${backend.toUpperCase()} 后端初始化失败：${err?.message || err}` +
+      (backend === 'webgpu' ? '（可用 ?backend=wasm 以 CPU 模式打开）' : '')
+    );
   }
-  throw lastErr || new Error('OCR 引擎初始化失败');
 }
 
 async function runPaddle() {
-  let engine;
-  try {
-    engine = await getPaddle();
-  } catch (err) {
-    // 无 GPU 且未开启跨源隔离时，small 档会话初始化可能触达 SDK 的 60s 上限，自动降到 tiny 档
-    console.warn('[ocr] 模型初始化失败，尝试降级到轻量档', err);
-    setStatus('模型初始化超时，自动切换到轻量档重试…', true);
-    engine = await getPaddle('tiny', ['wasm']);
-    els.quality.value = 'tiny';
-  }
+  const engine = await getPaddle();
   setStatus('正在检测并识别文字…', true);
 
   const [res] = await engine.predict(els.canvas, {

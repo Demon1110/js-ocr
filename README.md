@@ -48,7 +48,7 @@ npx serve .
 | 语言 | 仅 Tesseract 引擎有效，可识别简体、繁体、英文、日文、韩文 |
 | 结果页签 | 文本（可编辑）/ 分行（含置信度）/ JSON（含坐标） |
 
-URL 参数 `?backend=wasm` 或 `?backend=webgpu` 可强制指定推理后端，用于排查兼容性问题。
+URL 参数 `?backend=webgpu` 可开启 GPU 推理（实验能力，见下文说明）；不加参数默认走 CPU。
 
 ## 实现要点
 
@@ -66,9 +66,9 @@ PaddleOCR.js：文本检测（DB）→ 方向分类 → 文本识别（CTC）
 
 - **坐标对齐**：检测框直接画在 `viewBox` 等于处理图尺寸的 SVG 上，缩放窗口时框不会错位
 - **阅读顺序**：不是简单按 y 排序，而是先按行高聚类，再在行内按 x 排序，避免同一行被拆散
-- **降级链**：WebGPU → 单线程 WASM → tiny 档。无 GPU 或 WebGPU 会话创建失败时自动切换，不阻断识别
+- **后端策略**：默认 CPU（WASM），稳定优先；GPU 需通过 `?backend=webgpu` 显式开启
+- **不跨后端重试**：ORT 的 WASM 运行时在每个页面只能 `initWasm()` 一次，WebGPU 初始化失败后再建 WASM 会话会报 `multiple calls to 'initWasm()' detected`，并把两条路一起堵死。因此一个页面只选定一个后端，失败时提示刷新或改参数，而不是静默切换
 - **WebGPU 会话串行化**：ORT 的 WebGPU 后端在设备注册期间不允许并发建会话，而 PaddleOCR.js 用 `Promise.all` 同时创建检测/识别两个会话，必然报 `another WebGPU EP inference session is being created`。启动前给 `InferenceSession.create` 套一层队列，只对 WebGPU 请求排队，CPU 后端不受影响
-- **自动降档**：small 档在弱设备上初始化超时，会自动换 tiny 档重试
 - **中文空格**：Tesseract 会在汉字之间插空格，输出前统一清理，保留中英文之间的正常间隔
 
 ## 实测数据
@@ -82,7 +82,7 @@ PaddleOCR.js：文本检测（DB）→ 方向分类 → 文本识别（CTC）
 
 同一张图换 Tesseract.js（chi_sim+eng，首次含语言包下载）约 51 s，能识别全部 7 行，但会把「PaddleOCR」错成「PaddleocR」，金额与日期之间的空格也丢失。中文场景建议默认用 PP-OCRv6。
 
-走 WebGPU 时（无头环境是 SwiftShader 软件渲染，不代表真实显卡）推理 2.35 s，检测 1.40 s、识别 0.95 s；真实 GPU 上通常明显快于 CPU。可用 `?backend=wasm` 强制走 CPU 做对比。
+开启 `?backend=webgpu` 时（无头环境是 SwiftShader 软件渲染，不代表真实显卡）推理 0.57 s，默认 CPU 路径为 2.16 s，同一张图结果一致。
 
 ## 已知限制
 
@@ -91,7 +91,7 @@ PaddleOCR.js：文本检测（DB）→ 方向分类 → 文本识别（CTC）
 - **竖排 / 古籍**：小模型效果有限
 - **首次加载**：需要下载 6–30 MB 模型，网络差时可能超过 1 分钟
 - **跨源隔离**：GitHub Pages 无法下发 COOP/COEP 响应头，多线程 WASM 不可用；需要更快的 CPU 推理可部署到 Netlify / Cloudflare Pages 并配置这两个响应头
-- **WebGPU 兼容性**：极旧的 Chromium（<113）或禁用 GPU 的环境下仍会回退到 WASM，属预期行为；控制台会保留一条回退日志，方便排查
+- **WebGPU 兼容性**：默认不启用 GPU。部分环境（远程桌面、禁用硬件加速、驱动异常、Firefox 等）能拿到 adapter 但建会话失败，此时页面会提示，需刷新或改用默认 CPU；这是刻意的取舍，避免一次 GPU 失败连带 CPU 不可用
 
 ## 目录
 
